@@ -14,7 +14,7 @@ st.set_page_config(
 st.markdown("""
 <style>
     .block-container {
-        padding-top: 2rem;
+        padding-top: 4.5rem;
         padding-bottom: 3rem;
         max-width: 1180px;
     }
@@ -287,7 +287,7 @@ def render_brand_card(brand_key, confidence=None):
 st.markdown("""
 <div class="header-box">
     <div class="header-tag">Automotive Emblem Encyclopedia & Vision System</div>
-    <h1 class="header-title">Car Pokedex: สารานุกรมจำแนกโลโก้รถยนต์</h1>
+    <div class="header-title">Car Pokedex: สารานุกรมจำแนกโลโก้รถยนต์</div>
     <div class="header-sub">ระบบวิเคราะห์ภาพถ่ายสัญลักษณ์หน้ารถและรวบรวมประวัติศาสตร์ 8 แบรนด์ยานยนต์ระดับโลก</div>
 </div>
 """, unsafe_allow_html=True)
