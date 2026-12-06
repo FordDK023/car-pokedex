@@ -243,63 +243,76 @@ car_database = {
     }
 }
 
-def smart_predict_emblem(img_rgb, deep_scan=True):
+def smart_predict_emblem(img_rgb, mode="auto", manual_box=None):
     """
-    ระบบสแกนเจาะจุด 2 ระยะ (2-Stage Multi-Scale Localization & Center-Refinement):
-    ระยะที่ 1: สแกนภาพเต็มใบ + ตารางสแกน 45% และ 28% เพื่อหาตำแหน่งโลโก้คร่าวๆ
-    ระยะที่ 2: ขยับกรอบย่อย 20% และ 26% รอบจุดที่พบเพื่อจัดโลโก้ให้อยู่กึ่งกลางและเพิ่มความคมชัด
+    ระบบประมวลผลภาพ 3 รูปแบบ:
+    1. ภาพเต็มใบ (Full Frame) - ใช้เมื่ออัปโหลดภาพถ่ายโลโก้ระยะใกล้
+    2. โหมดสแกนอัตโนมัติ (Grille-Zone Auto Focus) - สแกนเฉพาะโซนกระจังหน้า/ฝากระโปรง (ตัดส่วนกระจกบังลมด้านบนออก)
+    3. โหมดกำหนดกรอบเอง (Manual Crop) - ตัดภาพตามตำแหน่งที่ผู้ใช้ลากแถบเลื่อนกำหนด
     """
     w, h = img_rgb.size
-    boxes = [(0.0, 0.0, 1.0, 1.0)]
-    crops = [img_rgb]
 
-    if deep_scan:
-        # กรอบขนาดกลาง 45% (3x3 = 9 จุด)
-        starts_med = [0.10, 0.275, 0.45]
-        for y in starts_med:
-            for x in starts_med:
-                boxes.append((x, y, x + 0.45, y + 0.45))
-                crops.append(img_rgb.crop((int(w * x), int(h * y), int(w * (x + 0.45)), int(h * (y + 0.45)))))
+    if mode == "manual" and manual_box is not None:
+        x1, y1, x2, y2 = manual_box
+        cropped = img_rgb.crop((int(w * x1), int(h * y1), int(w * x2), int(h * y2)))
+        cropped_sharp = ImageEnhance.Sharpness(cropped).enhance(1.5)
+        arr = np.expand_dims(np.array(cropped_sharp.resize((224, 224))) / 255.0, axis=0)
+        preds = model.predict(arr, verbose=0)[0]
+        return preds, cropped_sharp, "กำหนดกรอบครอบโลโก้ด้วยตนเอง (Manual Crop)", True
 
-        # กรอบเจาะจุดขนาดเล็ก 28% (5x5 = 25 จุด)
-        starts_small = [0.10, 0.23, 0.36, 0.49, 0.62]
-        for y in starts_small:
-            for x in starts_small:
-                boxes.append((x, y, x + 0.28, y + 0.28))
-                crops.append(img_rgb.crop((int(w * x), int(h * y), int(w * (x + 0.28)), int(h * (y + 0.28)))))
+    if mode == "full":
+        arr = np.expand_dims(np.array(img_rgb.resize((224, 224))) / 255.0, axis=0)
+        preds = model.predict(arr, verbose=0)[0]
+        return preds, img_rgb, "ภาพเต็มใบ (Full Frame)", False
+
+    # โหมด Auto: ทดสอบภาพเต็มใบก่อน
+    full_arr = np.expand_dims(np.array(img_rgb.resize((224, 224))) / 255.0, axis=0)
+    full_preds = model.predict(full_arr, verbose=0)[0]
+    if float(np.max(full_preds)) >= 0.85:
+        return full_preds, img_rgb, "ภาพเต็มใบ (Full Frame)", False
+
+    # ระยะที่ 1: สแกนเฉพาะโซนกระจังหน้าและฝากระโปรง (y ตั้งแต่ 0.32 ถึง 0.78 เพื่อเลี่ยงก้านปัดน้ำฝนด้านบน)
+    boxes = []
+    crops = []
+    weights = []
+
+    # กรอบขนาดกลาง 36%
+    for y in [0.32, 0.44]:
+        for x in [0.08, 0.24, 0.40, 0.56]:
+            boxes.append((x, y, x + 0.36, y + 0.36))
+            crops.append(img_rgb.crop((int(w * x), int(h * y), int(w * (x + 0.36)), int(h * (y + 0.36)))))
+            weights.append(1.0)
+
+    # กรอบขนาดเล็ก 22% สำหรับรถมุมเฉียงหรือระยะไกล (ครอบคลุมตั้งแต่ฝั่งซ้ายถึงฝั่งขวา)
+    for y in [0.35, 0.45, 0.55]:
+        for x in [0.10, 0.22, 0.34, 0.46, 0.58, 0.68]:
+            boxes.append((x, y, x + 0.22, y + 0.22))
+            crops.append(img_rgb.crop((int(w * x), int(h * y), int(w * (x + 0.22)), int(h * (y + 0.22)))))
+            # ให้น้ำหนักโซนกระจังหน้า (y ช่วง 0.42-0.58) มากกว่าขอบภาพเล็กน้อย
+            w_bonus = 1.05 if 0.42 <= y <= 0.58 else 0.95
+            weights.append(w_bonus)
 
     batch_stage1 = np.array([
-        np.array(c.resize((224, 224))) / 255.0 for c in crops
+        np.array(ImageEnhance.Sharpness(c).enhance(1.3).resize((224, 224))) / 255.0 for c in crops
     ])
     preds_stage1 = model.predict(batch_stage1, verbose=0)
 
-    # หากภาพเต็มใบมั่นใจเกิน 82% อยู่แล้ว ให้ใช้ผลภาพเต็มใบทันที
-    full_max = float(np.max(preds_stage1[0]))
-    if full_max >= 0.82 or not deep_scan:
-        return preds_stage1[0], crops[0], "ภาพเต็มใบ (Full Frame)", False
+    weighted_scores = np.max(preds_stage1, axis=1) * np.array(weights)
+    best_idx = int(np.argmax(weighted_scores))
 
-    # หาจุดที่ให้ความมั่นใจสูงสุดจากระยะที่ 1
-    best_idx = int(np.argmax(np.max(preds_stage1, axis=1)))
-    if best_idx == 0:
-        return preds_stage1[0], crops[0], "ภาพเต็มใบ (Full Frame)", False
-
-    # ระยะที่ 2: ขยับจัดกึ่งกลางละเอียด (Fine-Centering) รอบจุดที่ตรวจพบ
+    # ระยะที่ 2: ขยับจัดกึ่งกลางละเอียดรอบจุดที่ตรวจพบ
     bx1, by1, bx2, by2 = boxes[best_idx]
     cx, cy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
 
     fine_crops = []
     fine_arrays = []
-    offsets = [-0.07, 0.0, 0.07]
-    sizes = [0.20, 0.26]
-
-    for sz in sizes:
-        for dy in offsets:
-            for dx in offsets:
+    for sz in [0.18, 0.24]:
+        for dy in [-0.05, 0.0, 0.05]:
+            for dx in [-0.05, 0.0, 0.05]:
                 nx1 = max(0.0, min(1.0 - sz, cx + dx - sz / 2.0))
-                ny1 = max(0.0, min(1.0 - sz, cy + dy - sz / 2.0))
+                ny1 = max(0.28, min(1.0 - sz, cy + dy - sz / 2.0))
                 nx2, ny2 = nx1 + sz, ny1 + sz
                 patch = img_rgb.crop((int(w * nx1), int(h * ny1), int(w * nx2), int(h * ny2)))
-                # เพิ่มความคมชัดขอบโลโก้เล็กน้อยเพื่อลดอาการเบลอจากการขยายภาพ
                 patch_sharp = ImageEnhance.Sharpness(patch).enhance(1.5)
                 fine_crops.append(patch_sharp)
                 fine_arrays.append(np.array(patch_sharp.resize((224, 224))) / 255.0)
@@ -307,12 +320,11 @@ def smart_predict_emblem(img_rgb, deep_scan=True):
     preds_stage2 = model.predict(np.array(fine_arrays), verbose=0)
     max_s2 = np.max(preds_stage2, axis=1)
 
-    # เลือกกรอบจัดกึ่งกลางที่มั่นใจสูงสุด 3 อันดับแรกมาหาค่าเฉลี่ย (ป้องกันการทายเพี้ยนจากมุมเดียว)
     top3_fine_idx = np.argsort(max_s2)[::-1][:3]
     final_preds = np.mean(preds_stage2[top3_fine_idx], axis=0)
     best_fine_crop = fine_crops[int(top3_fine_idx[0])]
 
-    return final_preds, best_fine_crop, "สแกนเจาะจุดและจัดกึ่งกลางอัตโนมัติ (2-Stage Focus)", True
+    return final_preds, best_fine_crop, "สแกนโซนกระจังหน้าอัตโนมัติ (Grille-Zone Auto Focus)", True
 
 def render_brand_card(brand_key, confidence=None):
     info = car_database[brand_key]
@@ -370,29 +382,52 @@ with tab_scan:
     col_left, col_right = st.columns([1, 1.35], gap="large")
 
     with col_left:
-        st.markdown("**อัปโหลดภาพถ่ายโลโก้รถยนต์**")
+        st.markdown("**1. อัปโหลดภาพถ่ายโลโก้รถยนต์**")
         uploaded_file = st.file_uploader(
             "รองรับไฟล์ภาพนามสกุล JPG, JPEG และ PNG",
             type=["jpg", "jpeg", "png"],
             label_visibility="collapsed"
         )
-        deep_scan_enabled = st.checkbox(
-            "เปิดโหมดสแกนเจาะจุดอัตโนมัติ (รองรับภาพถ่ายรถเต็มคันระยะไกล)",
-            value=True
+
+        scan_choice = st.radio(
+            "2. เลือกโหมดการจับภาพโลโก้:",
+            options=["auto", "manual", "full"],
+            format_func=lambda m: {
+                "auto": "สแกนโซนกระจังหน้าอัตโนมัติ (แนะนำสำหรับภาพรถเต็มคัน)",
+                "manual": "ปรับกรอบครอบโลโก้ด้วยตนเอง (ลากเล็งจุดที่ต้องการ)",
+                "full": "ใช้ภาพเต็มใบ (สำหรับภาพถ่ายโลโก้ระยะใกล้)"
+            }[m]
         )
+
+        manual_box = None
+        if scan_choice == "manual":
+            c_s1, c_s2, c_s3 = st.columns(3)
+            with c_s1:
+                cx_pct = st.slider("ซ้าย - ขวา (%)", 5, 95, 30)
+            with c_s2:
+                cy_pct = st.slider("บน - ล่าง (%)", 5, 95, 50)
+            with c_s3:
+                sz_pct = st.slider("ขนาดกรอบ (%)", 12, 80, 22)
+
+            sz = sz_pct / 100.0
+            x1 = max(0.0, min(1.0 - sz, (cx_pct / 100.0) - sz / 2.0))
+            y1 = max(0.0, min(1.0 - sz, (cy_pct / 100.0) - sz / 2.0))
+            manual_box = (x1, y1, x1 + sz, y1 + sz)
 
         if uploaded_file is not None:
             image = Image.open(uploaded_file)
             img_rgb = image.convert('RGB')
 
-            preds, best_crop, scan_mode_label, is_zoomed = smart_predict_emblem(img_rgb, deep_scan=deep_scan_enabled)
+            preds, best_crop, scan_mode_label, is_zoomed = smart_predict_emblem(
+                img_rgb, mode=scan_choice, manual_box=manual_box
+            )
 
             if is_zoomed:
                 c_img1, c_img2 = st.columns([1.4, 1])
                 with c_img1:
                     st.image(image, caption="ภาพต้นฉบับ", use_container_width=True)
                 with c_img2:
-                    st.image(best_crop, caption="จุดที่ AI โฟกัสและจัดกึ่งกลาง", use_container_width=True)
+                    st.image(best_crop, caption="ภาพโลโก้ที่ส่งเข้าวิเคราะห์", use_container_width=True)
             else:
                 st.image(image, caption="ภาพต้นฉบับที่นำเข้าสู่ระบบ", use_container_width=True)
 
@@ -423,15 +458,15 @@ with tab_scan:
 """
             st.markdown(bars_html, unsafe_allow_html=True)
 
-            if top_conf < 60.0:
-                st.caption("หมายเหตุ: ค่าความเชื่อมั่นค่อนข้างต่ำ เนื่องจากตัวโลโก้อาจอยู่นอกกรอบสแกนกลางภาพ หรือมีแสงสะท้อนจัด")
+            if top_conf < 60.0 and scan_choice == "auto":
+                st.caption("คำแนะนำ: หากระบบยังจับจุดไม่ตรงโลโก้ สามารถสลับไปใช้โหมด 'ปรับกรอบครอบโลโก้ด้วยตนเอง' ด้านบนเพื่อเลื่อนกรอบไปที่โลโก้ได้ทันที")
         else:
             st.markdown("""
 <div style="background-color: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; padding: 1.5rem; color: #475569; font-size: 0.92rem; line-height: 1.6;">
-    <strong>ความสามารถของระบบสแกนอัจฉริยะ:</strong><br>
-    1. รองรับทั้งภาพถ่ายโลโก้ระยะใกล้ และภาพถ่ายหน้ารถ/ท้ายรถเต็มคัน<br>
-    2. ระบบจะไล่สแกนหาตำแหน่งโลโก้ จัดกึ่งกลาง และปรับความคมชัดให้อัตโนมัติ<br>
-    3. รองรับทั้งหมด 8 ยี่ห้อ: Hyundai, Lexus, Mazda, Mercedes-Benz, Opel, Škoda, Toyota และ Volkswagen
+    <strong>คำแนะนำการใช้งาน:</strong><br>
+    1. <strong>ภาพรถเต็มคัน:</strong> เลือกโหมดสแกนโซนกระจังหน้าอัตโนมัติ ระบบจะข้ามส่วนกระจกและหลังคาไปโฟกัสที่หน้ารถ<br>
+    2. <strong>ภาพมุมเฉียงหรือระยะไกลมาก:</strong> เลือกโหมดปรับกรอบด้วยตนเองเพื่อเลื่อนกรอบครอบเฉพาะจุดโลโก้<br>
+    3. รองรับทั้ง 8 ยี่ห้อ: Hyundai, Lexus, Mazda, Mercedes-Benz, Opel, Škoda, Toyota และ Volkswagen
 </div>
 """, unsafe_allow_html=True)
 
