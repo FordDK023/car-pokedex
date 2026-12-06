@@ -43,6 +43,17 @@ st.markdown("""
         color: #475569;
         margin-top: 0.4rem;
     }
+    .tip-box {
+        background-color: #FEF2F2;
+        border-left: 3px solid #B91C1C;
+        padding: 0.75rem 1rem;
+        border-radius: 0 6px 6px 0;
+        font-size: 0.88rem;
+        color: #1E293B;
+        line-height: 1.55;
+        margin-top: 0.6rem;
+        margin-bottom: 1.1rem;
+    }
     .dossier-card {
         background-color: #FFFFFF;
         border: 1px solid #E2E8F0;
@@ -266,7 +277,7 @@ def smart_predict_emblem(img_rgb, mode="full", manual_params=None):
     """
     ระบบประมวลผลภาพ 2 รูปแบบ (คงสัดส่วนภาพจัตุรัส 1:1):
     1. ภาพเต็มใบ (Full Frame) - สำหรับภาพถ่ายโลโก้ระยะใกล้
-    2. โหมดปรับกรอบครอบโลโก้ด้วยตนเอง (True-Square Manual Crop + Multi-Angle TTA) - สำหรับภาพรถเต็มคันหรือมุมเฉียง
+    2. โหมดปรับกรอบครอบโลโก้ด้วยตนเอง (True-Square Manual Crop + Multi-Angle TTA) - สำหรับซูมเข้าใกล้ตัวโลโก้
     """
     if mode == "manual" and manual_params is not None:
         cx_pct, cy_pct, sz_pct = manual_params
@@ -350,12 +361,19 @@ with tab_scan:
             label_visibility="collapsed"
         )
 
+        # คำแนะนำถาวรที่แสดงตลอดทั้งก่อนและหลังอัปโหลดภาพ
+        st.markdown("""
+<div class="tip-box">
+    <strong>คำแนะนำเพื่อความแม่นยำสูงสุด:</strong> ควรใช้ <strong>ภาพถ่ายโลโก้ระยะใกล้</strong> หรือเลือกโหมด <strong>"ปรับกรอบครอบโลโก้ด้วยตนเอง"</strong> ด้านล่าง เพื่อซูมกรอบเข้าไปให้ใกล้ตัวโลโก้มากที่สุด
+</div>
+""", unsafe_allow_html=True)
+
         scan_choice = st.radio(
             "2. เลือกโหมดการจับภาพโลโก้:",
             options=["full", "manual"],
             format_func=lambda m: {
-                "full": "ใช้ภาพเต็มใบ (สำหรับภาพถ่ายโลโก้ระยะใกล้)",
-                "manual": "ปรับกรอบครอบโลโก้ด้วยตนเอง (สำหรับภาพรถเต็มคันหรือมุมเฉียง)"
+                "full": "ใช้ภาพเต็มใบ (แนะนำสำหรับภาพถ่ายโลโก้ระยะใกล้)",
+                "manual": "ปรับกรอบครอบโลโก้ด้วยตนเอง (ซูมเข้าใกล้ๆ สำหรับภาพมุมกว้างหรือรถเต็มคัน)"
             }[m]
         )
 
@@ -367,7 +385,7 @@ with tab_scan:
             with c_s2:
                 cy_pct = st.slider("บน - ล่าง (%)", 5, 95, 53)
             with c_s3:
-                sz_pct = st.slider("ขนาดกรอบ (%)", 10, 85, 16)
+                sz_pct = st.slider("ขนาดกรอบ (%)", 10, 85, 22)
             manual_params = (cx_pct, cy_pct, sz_pct)
 
         if uploaded_file is not None:
@@ -415,14 +433,16 @@ with tab_scan:
             st.markdown(bars_html, unsafe_allow_html=True)
 
             if top_conf < 60.0 and scan_choice == "full":
-                st.caption("คำแนะนำ: หากภาพมีพื้นหลังกว้างหรือตัวรถเต็มคัน สามารถสลับไปใช้โหมด 'ปรับกรอบครอบโลโก้ด้วยตนเอง' ด้านบนเพื่อซูมเจาะเฉพาะตัวโลโก้ได้ทันที")
+                st.caption("คำแนะนำ: หากภาพมีระยะไกลหรือเห็นตัวรถกว้างเกินไป ให้สลับไปใช้โหมด 'ปรับกรอบครอบโลโก้ด้วยตนเอง' แล้วซูมเข้าไปใกล้ๆ ตัวโลโก้ครับ")
+            elif top_conf < 60.0 and scan_choice == "manual":
+                st.caption("คำแนะนำ: ลองปรับลด 'ขนาดกรอบ (%)' เพื่อซูมเข้าไปให้เห็นเฉพาะตัวโลโก้ชัดเจนขึ้น")
         else:
             st.markdown("""
 <div style="background-color: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; padding: 1.5rem; color: #475569; font-size: 0.92rem; line-height: 1.6;">
-    <strong>คำแนะนำการใช้งาน:</strong><br>
-    1. <strong>ภาพถ่ายโลโก้ระยะใกล้:</strong> เลือกโหมดใช้ภาพเต็มใบเพื่อวิเคราะห์ทันที<br>
-    2. <strong>ภาพรถเต็มคันหรือระยะไกล:</strong> เลือกโหมดปรับกรอบด้วยตนเองเพื่อเลื่อนกรอบจัตุรัส 1:1 ครอบเฉพาะจุดโลโก้<br>
-    3. รองรับทั้ง 8 ยี่ห้อ: Hyundai, Lexus, Mazda, Mercedes-Benz, Opel, Škoda, Toyota และ Volkswagen
+    <strong>ขั้นตอนการใช้งาน:</strong><br>
+    1. <strong>ภาพถ่ายโลโก้ระยะใกล้:</strong> อัปโหลดแล้วใช้โหมด "ใช้ภาพเต็มใบ" ได้ทันที<br>
+    2. <strong>ภาพรถเต็มคันหรือมุมกว้าง:</strong> เลือกโหมด "ปรับกรอบครอบโลโก้ด้วยตนเอง" แล้วเลื่อนแถบซูมเข้าไปใกล้ๆ ตัวโลโก้<br>
+    3. รองรับทั้งหมด 8 ยี่ห้อ: Hyundai, Lexus, Mazda, Mercedes-Benz, Opel, Škoda, Toyota และ Volkswagen
 </div>
 """, unsafe_allow_html=True)
 
@@ -436,7 +456,7 @@ with tab_scan:
         ยังไม่มีข้อมูลการสแกนในขณะนี้
     </div>
     <div style="font-size: 0.92rem; color: #64748B; max-width: 420px; margin: 0 auto; line-height: 1.6;">
-        อัปโหลดภาพโลโก้รถยนต์ทางด้านซ้าย เพื่อดูประวัติความเป็นมา ความหมายของสัญลักษณ์ และรุ่นรถสำคัญของแบรนด์นั้นๆ
+        อัปโหลดภาพโลโก้รถยนต์ทางด้านซ้าย (แนะนำภาพถ่ายระยะใกล้หรือปรับซูมเข้าใกล้ตัวโลโก้) เพื่อดูประวัติและความหมายของแบรนด์นั้นๆ
     </div>
 </div>
 """, unsafe_allow_html=True)
