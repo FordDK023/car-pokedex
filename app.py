@@ -1,7 +1,7 @@
 import streamlit as st
 import tensorflow as tf
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageEnhance
 
 # ตั้งค่าหน้าเว็บแบบเต็มจอ (Wide Layout)
 st.set_page_config(
@@ -245,48 +245,74 @@ car_database = {
 
 def smart_predict_emblem(img_rgb, deep_scan=True):
     """
-    สแกนภาพแบบหลายสเกล (Multi-Scale Sliding Window):
-    1. ทดสอบภาพเต็มใบก่อน (กรณีเป็นภาพถ่ายระยะใกล้)
-    2. หากความมั่นใจยังไม่สูงพอ และเปิดโหมด Deep Scan จะแบ่งกรอบย่อยขนาด 45% และ 28%
-       ไล่สแกนทั่วพื้นที่หน้ารถเพื่อจับเฉพาะจุดที่เป็นโลโก้
+    ระบบสแกนเจาะจุด 2 ระยะ (2-Stage Multi-Scale Localization & Center-Refinement):
+    ระยะที่ 1: สแกนภาพเต็มใบ + ตารางสแกน 45% และ 28% เพื่อหาตำแหน่งโลโก้คร่าวๆ
+    ระยะที่ 2: ขยับกรอบย่อย 20% และ 26% รอบจุดที่พบเพื่อจัดโลโก้ให้อยู่กึ่งกลางและเพิ่มความคมชัด
     """
     w, h = img_rgb.size
+    boxes = [(0.0, 0.0, 1.0, 1.0)]
     crops = [img_rgb]
-    crop_labels = ["ภาพเต็มใบ (Full Frame)"]
 
     if deep_scan:
         # กรอบขนาดกลาง 45% (3x3 = 9 จุด)
         starts_med = [0.10, 0.275, 0.45]
         for y in starts_med:
             for x in starts_med:
-                box = (int(w * x), int(h * y), int(w * (x + 0.45)), int(h * (y + 0.45)))
-                crops.append(img_rgb.crop(box))
-                crop_labels.append("กรอบสแกนระยะกลาง (45%)")
+                boxes.append((x, y, x + 0.45, y + 0.45))
+                crops.append(img_rgb.crop((int(w * x), int(h * y), int(w * (x + 0.45)), int(h * (y + 0.45)))))
 
-        # กรอบเจาะจุดขนาดเล็ก 28% (5x5 = 25 จุด) สำหรับภาพถ่ายรถเต็มคันระยะไกล
+        # กรอบเจาะจุดขนาดเล็ก 28% (5x5 = 25 จุด)
         starts_small = [0.10, 0.23, 0.36, 0.49, 0.62]
         for y in starts_small:
             for x in starts_small:
-                box = (int(w * x), int(h * y), int(w * (x + 0.28)), int(h * (y + 0.28)))
-                crops.append(img_rgb.crop(box))
-                crop_labels.append("กรอบสแกนเจาะจุดระยะไกล (28%)")
+                boxes.append((x, y, x + 0.28, y + 0.28))
+                crops.append(img_rgb.crop((int(w * x), int(h * y), int(w * (x + 0.28)), int(h * (y + 0.28)))))
 
-    batch_images = np.array([
+    batch_stage1 = np.array([
         np.array(c.resize((224, 224))) / 255.0 for c in crops
     ])
+    preds_stage1 = model.predict(batch_stage1, verbose=0)
 
-    preds_batch = model.predict(batch_images, verbose=0)
+    # หากภาพเต็มใบมั่นใจเกิน 82% อยู่แล้ว ให้ใช้ผลภาพเต็มใบทันที
+    full_max = float(np.max(preds_stage1[0]))
+    if full_max >= 0.82 or not deep_scan:
+        return preds_stage1[0], crops[0], "ภาพเต็มใบ (Full Frame)", False
 
-    # ถ้าภาพเต็มใบมั่นใจเกิน 80% อยู่แล้ว ให้ใช้ผลจากภาพเต็มใบทันที
-    full_max = float(np.max(preds_batch[0]))
-    if full_max >= 0.80 or not deep_scan:
-        return preds_batch[0], crops[0], crop_labels[0], False
+    # หาจุดที่ให้ความมั่นใจสูงสุดจากระยะที่ 1
+    best_idx = int(np.argmax(np.max(preds_stage1, axis=1)))
+    if best_idx == 0:
+        return preds_stage1[0], crops[0], "ภาพเต็มใบ (Full Frame)", False
 
-    # หากรอบย่อยที่ให้ความมั่นใจสูงสุด (Peak Confidence Patch)
-    max_per_crop = np.max(preds_batch, axis=1)
-    best_crop_idx = int(np.argmax(max_per_crop))
+    # ระยะที่ 2: ขยับจัดกึ่งกลางละเอียด (Fine-Centering) รอบจุดที่ตรวจพบ
+    bx1, by1, bx2, by2 = boxes[best_idx]
+    cx, cy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
 
-    return preds_batch[best_crop_idx], crops[best_crop_idx], crop_labels[best_crop_idx], (best_crop_idx != 0)
+    fine_crops = []
+    fine_arrays = []
+    offsets = [-0.07, 0.0, 0.07]
+    sizes = [0.20, 0.26]
+
+    for sz in sizes:
+        for dy in offsets:
+            for dx in offsets:
+                nx1 = max(0.0, min(1.0 - sz, cx + dx - sz / 2.0))
+                ny1 = max(0.0, min(1.0 - sz, cy + dy - sz / 2.0))
+                nx2, ny2 = nx1 + sz, ny1 + sz
+                patch = img_rgb.crop((int(w * nx1), int(h * ny1), int(w * nx2), int(h * ny2)))
+                # เพิ่มความคมชัดขอบโลโก้เล็กน้อยเพื่อลดอาการเบลอจากการขยายภาพ
+                patch_sharp = ImageEnhance.Sharpness(patch).enhance(1.5)
+                fine_crops.append(patch_sharp)
+                fine_arrays.append(np.array(patch_sharp.resize((224, 224))) / 255.0)
+
+    preds_stage2 = model.predict(np.array(fine_arrays), verbose=0)
+    max_s2 = np.max(preds_stage2, axis=1)
+
+    # เลือกกรอบจัดกึ่งกลางที่มั่นใจสูงสุด 3 อันดับแรกมาหาค่าเฉลี่ย (ป้องกันการทายเพี้ยนจากมุมเดียว)
+    top3_fine_idx = np.argsort(max_s2)[::-1][:3]
+    final_preds = np.mean(preds_stage2[top3_fine_idx], axis=0)
+    best_fine_crop = fine_crops[int(top3_fine_idx[0])]
+
+    return final_preds, best_fine_crop, "สแกนเจาะจุดและจัดกึ่งกลางอัตโนมัติ (2-Stage Focus)", True
 
 def render_brand_card(brand_key, confidence=None):
     info = car_database[brand_key]
@@ -366,7 +392,7 @@ with tab_scan:
                 with c_img1:
                     st.image(image, caption="ภาพต้นฉบับ", use_container_width=True)
                 with c_img2:
-                    st.image(best_crop, caption="จุดที่ AI โฟกัสพบโลโก้", use_container_width=True)
+                    st.image(best_crop, caption="จุดที่ AI โฟกัสและจัดกึ่งกลาง", use_container_width=True)
             else:
                 st.image(image, caption="ภาพต้นฉบับที่นำเข้าสู่ระบบ", use_container_width=True)
 
@@ -375,7 +401,7 @@ with tab_scan:
             top_conf = float(preds[top_idx]) * 100
 
             st.markdown("---")
-            st.markdown(f"**ผลการวิเคราะห์ความน่าจะเป็น (Top 3 Predictions)**")
+            st.markdown("**ผลการวิเคราะห์ความน่าจะเป็น (Top 3 Predictions)**")
             st.caption(f"โหมดการประมวลผล: {scan_mode_label}")
 
             top3_idx = np.argsort(preds)[::-1][:3]
@@ -404,7 +430,7 @@ with tab_scan:
 <div style="background-color: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; padding: 1.5rem; color: #475569; font-size: 0.92rem; line-height: 1.6;">
     <strong>ความสามารถของระบบสแกนอัจฉริยะ:</strong><br>
     1. รองรับทั้งภาพถ่ายโลโก้ระยะใกล้ และภาพถ่ายหน้ารถ/ท้ายรถเต็มคัน<br>
-    2. ระบบจะไล่สแกนหาตำแหน่งโลโก้บริเวณกระจังหน้าและขยายภาพให้อัตโนมัติ<br>
+    2. ระบบจะไล่สแกนหาตำแหน่งโลโก้ จัดกึ่งกลาง และปรับความคมชัดให้อัตโนมัติ<br>
     3. รองรับทั้งหมด 8 ยี่ห้อ: Hyundai, Lexus, Mazda, Mercedes-Benz, Opel, Škoda, Toyota และ Volkswagen
 </div>
 """, unsafe_allow_html=True)
