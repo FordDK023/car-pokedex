@@ -248,7 +248,7 @@ def smart_predict_emblem(img_rgb, mode="auto", manual_box=None):
     ระบบประมวลผลภาพ 3 รูปแบบ:
     1. ภาพเต็มใบ (Full Frame) - ใช้เมื่ออัปโหลดภาพถ่ายโลโก้ระยะใกล้
     2. โหมดสแกนอัตโนมัติ (Grille-Zone Auto Focus) - สแกนเฉพาะโซนกระจังหน้า/ฝากระโปรง (ตัดส่วนกระจกบังลมด้านบนออก)
-    3. โหมดกำหนดกรอบเอง (Manual Crop) - ตัดภาพตามตำแหน่งที่ผู้ใช้ลากแถบเลื่อนกำหนด
+    3. โหมดกำหนดกรอบเอง (Manual Crop + Multi-Angle TTA) - ตัดภาพตามตำแหน่งที่ผู้ใช้กำหนด พร้อมแก้ความเอียงและตัดตัวหนังสือขอบล่าง
     """
     w, h = img_rgb.size
 
@@ -256,9 +256,20 @@ def smart_predict_emblem(img_rgb, mode="auto", manual_box=None):
         x1, y1, x2, y2 = manual_box
         cropped = img_rgb.crop((int(w * x1), int(h * y1), int(w * x2), int(h * y2)))
         cropped_sharp = ImageEnhance.Sharpness(cropped).enhance(1.5)
-        arr = np.expand_dims(np.array(cropped_sharp.resize((224, 224))) / 255.0, axis=0)
-        preds = model.predict(arr, verbose=0)[0]
-        return preds, cropped_sharp, "กำหนดกรอบครอบโลโก้ด้วยตนเอง (Manual Crop)", True
+
+        # สร้างภาพ 4 มุมมอง (ภาพตรง, หมุนซ้าย 12 องศา, หมุนขวา 12 องศา, และครอปกระชับตัดตัวหนังสือขอบล่าง)
+        cw, ch = cropped_sharp.size
+        tight_crop = cropped_sharp.crop((int(cw * 0.08), int(ch * 0.05), int(cw * 0.92), int(ch * 0.85)))
+
+        variants = [
+            cropped_sharp,
+            cropped_sharp.rotate(-12, resample=Image.BICUBIC, expand=False),
+            cropped_sharp.rotate(12, resample=Image.BICUBIC, expand=False),
+            tight_crop
+        ]
+        batch_arr = np.array([np.array(v.resize((224, 224))) / 255.0 for v in variants])
+        preds = np.mean(model.predict(batch_arr, verbose=0), axis=0)
+        return preds, tight_crop, "ปรับกรอบครอบโลโก้และแก้ความเอียงอัตโนมัติ (Multi-Angle TTA)", True
 
     if mode == "full":
         arr = np.expand_dims(np.array(img_rgb.resize((224, 224))) / 255.0, axis=0)
@@ -407,7 +418,7 @@ with tab_scan:
             with c_s2:
                 cy_pct = st.slider("บน - ล่าง (%)", 5, 95, 50)
             with c_s3:
-                sz_pct = st.slider("ขนาดกรอบ (%)", 12, 80, 22)
+                sz_pct = st.slider("ขนาดกรอบ (%)", 8, 80, 22)
 
             sz = sz_pct / 100.0
             x1 = max(0.0, min(1.0 - sz, (cx_pct / 100.0) - sz / 2.0))
