@@ -10,18 +10,18 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# ตกแต่ง CSS ให้ดูสะอาดตาแบบ Editorial / Catalog
+# ตกแต่ง CSS ให้ดูสะอาดตาแบบ Editorial / Catalog และรองรับหน้าจอมือถือ (Responsive)
 st.markdown("""
 <style>
     .block-container {
-        padding-top: 4.5rem;
+        padding-top: 4rem;
         padding-bottom: 3rem;
         max-width: 1180px;
     }
     .header-box {
         border-bottom: 2px solid #1E293B;
         padding-bottom: 1.2rem;
-        margin-bottom: 1.8rem;
+        margin-bottom: 1.6rem;
     }
     .header-tag {
         font-size: 0.78rem;
@@ -36,12 +36,13 @@ st.markdown("""
         font-weight: 800;
         color: #0F172A;
         margin: 0;
-        line-height: 1.2;
+        line-height: 1.25;
     }
     .header-sub {
         font-size: 0.98rem;
         color: #475569;
         margin-top: 0.4rem;
+        line-height: 1.5;
     }
     .tip-box {
         background-color: #FEF2F2;
@@ -73,6 +74,7 @@ st.markdown("""
         font-weight: 800;
         color: #0F172A;
         margin: 0.15rem 0 0.2rem 0;
+        line-height: 1.2;
     }
     .brand-thai {
         font-size: 1rem;
@@ -149,6 +151,43 @@ st.markdown("""
     }
     .conf-bar-top {
         background-color: #B91C1C;
+    }
+
+    /* ปรับแต่งการแสดงผลสำหรับหน้าจอมือถือและแท็บเล็ต */
+    @media (max-width: 768px) {
+        .block-container {
+            padding-top: 2.2rem;
+            padding-left: 1rem;
+            padding-right: 1rem;
+            padding-bottom: 2rem;
+        }
+        .header-title {
+            font-size: 1.55rem;
+        }
+        .header-sub {
+            font-size: 0.9rem;
+        }
+        .dossier-card {
+            padding: 1.2rem 1.1rem;
+            margin-top: 0.8rem;
+        }
+        .brand-heading {
+            font-size: 1.45rem;
+        }
+        .brand-thai {
+            font-size: 0.92rem;
+        }
+    }
+
+    @media (max-width: 480px) {
+        .spec-grid {
+            grid-template-columns: 1fr;
+            gap: 0.65rem;
+            padding: 0.85rem 1rem;
+        }
+        .header-title {
+            font-size: 1.38rem;
+        }
     }
 </style>
 """, unsafe_allow_html=True)
@@ -343,25 +382,36 @@ st.markdown("""
 <div class="header-box">
     <div class="header-tag">Automotive Emblem Encyclopedia & Vision System</div>
     <div class="header-title">Car Pokedex: สารานุกรมจำแนกโลโก้รถยนต์</div>
-    <div class="header-sub">ระบบวิเคราะห์ภาพถ่ายสัญลักษณ์หน้ารถและรวบรวมประวัติศาสตร์ 8 แบรนด์ยานยนต์ระดับโลก</div>
+    <div class="header-sub">ระบบวิเคราะห์ภาพถ่ายสัญลักษณ์หน้ารถและรวบรวมประวัติศาสตร์ 8 แบรนด์ยานยนต์ระดับโลก (รองรับทั้งคอมพิวเตอร์และมือถือ)</div>
 </div>
 """, unsafe_allow_html=True)
 
-tab_scan, tab_catalog = st.tabs(["สแกนภาพโลโก้รถยนต์ (Image Classifier)", "สารานุกรมข้อมูลทั้ง 8 แบรนด์ (Brand Directory)"])
+tab_scan, tab_catalog = st.tabs(["สแกนภาพโลโก้รถยนต์", "สารานุกรมข้อมูลทั้ง 8 แบรนด์"])
 
-# แท็บที่ 1: ระบบอัปโหลดและวิเคราะห์ภาพ
+# แท็บที่ 1: ระบบอัปโหลด/ถ่ายภาพและวิเคราะห์ผล
 with tab_scan:
     col_left, col_right = st.columns([1, 1.35], gap="large")
 
     with col_left:
-        st.markdown("**1. อัปโหลดภาพถ่ายโลโก้รถยนต์**")
-        uploaded_file = st.file_uploader(
-            "รองรับไฟล์ภาพนามสกุล JPG, JPEG และ PNG",
-            type=["jpg", "jpeg", "png"],
+        st.markdown("**1. เลือกวิธีนำเข้าภาพโลโก้รถยนต์**")
+        input_method = st.radio(
+            "วิธีนำเข้าภาพ:",
+            options=["upload", "camera"],
+            horizontal=True,
+            format_func=lambda x: "อัปโหลดจากคลังรูปภาพ" if x == "upload" else "ถ่ายภาพสดด้วยกล้องมือถือ",
             label_visibility="collapsed"
         )
 
-        # คำแนะนำถาวรที่แสดงตลอดทั้งก่อนและหลังอัปโหลดภาพ
+        if input_method == "upload":
+            uploaded_file = st.file_uploader(
+                "รองรับไฟล์ภาพนามสกุล JPG, JPEG และ PNG",
+                type=["jpg", "jpeg", "png"],
+                label_visibility="collapsed"
+            )
+        else:
+            uploaded_file = st.camera_input("เล็งกล้องให้เห็นโลโก้รถยนต์ชัดเจนแล้วกดถ่ายภาพ")
+
+        # คำแนะนำถาวรที่แสดงตลอดทั้งก่อนและหลังนำเข้าภาพ
         st.markdown("""
 <div class="tip-box">
     <strong>คำแนะนำเพื่อความแม่นยำสูงสุด:</strong> ควรใช้ <strong>ภาพถ่ายโลโก้ระยะใกล้</strong> หรือเลือกโหมด <strong>"ปรับกรอบครอบโลโก้ด้วยตนเอง"</strong> ด้านล่าง เพื่อซูมกรอบเข้าไปให้ใกล้ตัวโลโก้มากที่สุด
@@ -438,10 +488,10 @@ with tab_scan:
                 st.caption("คำแนะนำ: ลองปรับลด 'ขนาดกรอบ (%)' เพื่อซูมเข้าไปให้เห็นเฉพาะตัวโลโก้ชัดเจนขึ้น")
         else:
             st.markdown("""
-<div style="background-color: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; padding: 1.5rem; color: #475569; font-size: 0.92rem; line-height: 1.6;">
+<div style="background-color: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; padding: 1.3rem; color: #475569; font-size: 0.9rem; line-height: 1.6;">
     <strong>ขั้นตอนการใช้งาน:</strong><br>
-    1. <strong>ภาพถ่ายโลโก้ระยะใกล้:</strong> อัปโหลดแล้วใช้โหมด "ใช้ภาพเต็มใบ" ได้ทันที<br>
-    2. <strong>ภาพรถเต็มคันหรือมุมกว้าง:</strong> เลือกโหมด "ปรับกรอบครอบโลโก้ด้วยตนเอง" แล้วเลื่อนแถบซูมเข้าไปใกล้ๆ ตัวโลโก้<br>
+    1. <strong>นำเข้าภาพ:</strong> เลือกอัปโหลดไฟล์จากเครื่อง หรือสลับไปใช้กล้องมือถือถ่ายภาพโลโก้หน้ารถได้ทันที<br>
+    2. <strong>จับภาพโลโก้:</strong> หากภาพระยะไกล ให้เลือกโหมด "ปรับกรอบครอบโลโก้ด้วยตนเอง" แล้วเลื่อนแถบซูมเข้าไปใกล้ๆ ตัวโลโก้<br>
     3. รองรับทั้งหมด 8 ยี่ห้อ: Hyundai, Lexus, Mazda, Mercedes-Benz, Opel, Škoda, Toyota และ Volkswagen
 </div>
 """, unsafe_allow_html=True)
@@ -451,12 +501,12 @@ with tab_scan:
             render_brand_card(top_brand, confidence=top_conf)
         else:
             st.markdown("""
-<div class="dossier-card" style="background-color: #F8FAFC; text-align: center; padding: 3.5rem 2rem;">
-    <div style="font-size: 1.1rem; font-weight: 700; color: #334155; margin-bottom: 0.5rem;">
+<div class="dossier-card" style="background-color: #F8FAFC; text-align: center; padding: 3rem 1.5rem;">
+    <div style="font-size: 1.05rem; font-weight: 700; color: #334155; margin-bottom: 0.5rem;">
         ยังไม่มีข้อมูลการสแกนในขณะนี้
     </div>
-    <div style="font-size: 0.92rem; color: #64748B; max-width: 420px; margin: 0 auto; line-height: 1.6;">
-        อัปโหลดภาพโลโก้รถยนต์ทางด้านซ้าย (แนะนำภาพถ่ายระยะใกล้หรือปรับซูมเข้าใกล้ตัวโลโก้) เพื่อดูประวัติและความหมายของแบรนด์นั้นๆ
+    <div style="font-size: 0.9rem; color: #64748B; max-width: 420px; margin: 0 auto; line-height: 1.6;">
+        อัปโหลดหรือถ่ายภาพโลโก้รถยนต์ (แนะนำภาพถ่ายระยะใกล้หรือปรับซูมเข้าใกล้ตัวโลโก้) เพื่อดูประวัติและความหมายของแบรนด์นั้นๆ
     </div>
 </div>
 """, unsafe_allow_html=True)
