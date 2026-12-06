@@ -310,12 +310,21 @@ with tab_scan:
             image = Image.open(uploaded_file)
             st.image(image, caption="ภาพต้นฉบับที่นำเข้าสู่ระบบ", use_container_width=True)
 
-            # เตรียมภาพก่อนส่งเข้าโมเดล
-            img = image.convert('RGB').resize((224, 224))
-            img_array = np.array(img) / 255.0
-            img_array = np.expand_dims(img_array, axis=0)
+            # เตรียมภาพ 3 มุมมอง (ภาพเต็ม + ซูมตรงกลาง 80% + ซูมเจาะจง 60%) เพื่อเฉลี่ยความแม่นยำ (TTA)
+            img_rgb = image.convert('RGB')
+            w, h = img_rgb.size
+            crop_80 = img_rgb.crop((int(w * 0.1), int(h * 0.1), int(w * 0.9), int(h * 0.9)))
+            crop_60 = img_rgb.crop((int(w * 0.2), int(h * 0.2), int(w * 0.8), int(h * 0.8)))
 
-            preds = model.predict(img_array, verbose=0)[0]
+            batch_images = np.array([
+                np.array(img_rgb.resize((224, 224))) / 255.0,
+                np.array(crop_80.resize((224, 224))) / 255.0,
+                np.array(crop_60.resize((224, 224))) / 255.0
+            ])
+
+            preds_batch = model.predict(batch_images, verbose=0)
+            preds = np.mean(preds_batch, axis=0)
+
             top_idx = int(np.argmax(preds))
             top_brand = class_names[top_idx]
             top_conf = float(preds[top_idx]) * 100
