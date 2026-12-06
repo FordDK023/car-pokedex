@@ -243,6 +243,51 @@ car_database = {
     }
 }
 
+def smart_predict_emblem(img_rgb, deep_scan=True):
+    """
+    สแกนภาพแบบหลายสเกล (Multi-Scale Sliding Window):
+    1. ทดสอบภาพเต็มใบก่อน (กรณีเป็นภาพถ่ายระยะใกล้)
+    2. หากความมั่นใจยังไม่สูงพอ และเปิดโหมด Deep Scan จะแบ่งกรอบย่อยขนาด 45% และ 28%
+       ไล่สแกนทั่วพื้นที่หน้ารถเพื่อจับเฉพาะจุดที่เป็นโลโก้
+    """
+    w, h = img_rgb.size
+    crops = [img_rgb]
+    crop_labels = ["ภาพเต็มใบ (Full Frame)"]
+
+    if deep_scan:
+        # กรอบขนาดกลาง 45% (3x3 = 9 จุด)
+        starts_med = [0.10, 0.275, 0.45]
+        for y in starts_med:
+            for x in starts_med:
+                box = (int(w * x), int(h * y), int(w * (x + 0.45)), int(h * (y + 0.45)))
+                crops.append(img_rgb.crop(box))
+                crop_labels.append("กรอบสแกนระยะกลาง (45%)")
+
+        # กรอบเจาะจุดขนาดเล็ก 28% (5x5 = 25 จุด) สำหรับภาพถ่ายรถเต็มคันระยะไกล
+        starts_small = [0.10, 0.23, 0.36, 0.49, 0.62]
+        for y in starts_small:
+            for x in starts_small:
+                box = (int(w * x), int(h * y), int(w * (x + 0.28)), int(h * (y + 0.28)))
+                crops.append(img_rgb.crop(box))
+                crop_labels.append("กรอบสแกนเจาะจุดระยะไกล (28%)")
+
+    batch_images = np.array([
+        np.array(c.resize((224, 224))) / 255.0 for c in crops
+    ])
+
+    preds_batch = model.predict(batch_images, verbose=0)
+
+    # ถ้าภาพเต็มใบมั่นใจเกิน 80% อยู่แล้ว ให้ใช้ผลจากภาพเต็มใบทันที
+    full_max = float(np.max(preds_batch[0]))
+    if full_max >= 0.80 or not deep_scan:
+        return preds_batch[0], crops[0], crop_labels[0], False
+
+    # หากรอบย่อยที่ให้ความมั่นใจสูงสุด (Peak Confidence Patch)
+    max_per_crop = np.max(preds_batch, axis=1)
+    best_crop_idx = int(np.argmax(max_per_crop))
+
+    return preds_batch[best_crop_idx], crops[best_crop_idx], crop_labels[best_crop_idx], (best_crop_idx != 0)
+
 def render_brand_card(brand_key, confidence=None):
     info = car_database[brand_key]
     conf_badge = ""
@@ -305,32 +350,33 @@ with tab_scan:
             type=["jpg", "jpeg", "png"],
             label_visibility="collapsed"
         )
+        deep_scan_enabled = st.checkbox(
+            "เปิดโหมดสแกนเจาะจุดอัตโนมัติ (รองรับภาพถ่ายรถเต็มคันระยะไกล)",
+            value=True
+        )
 
         if uploaded_file is not None:
             image = Image.open(uploaded_file)
-            st.image(image, caption="ภาพต้นฉบับที่นำเข้าสู่ระบบ", use_container_width=True)
-
-            # เตรียมภาพ 3 มุมมอง (ภาพเต็ม + ซูมตรงกลาง 80% + ซูมเจาะจง 60%) เพื่อเฉลี่ยความแม่นยำ (TTA)
             img_rgb = image.convert('RGB')
-            w, h = img_rgb.size
-            crop_80 = img_rgb.crop((int(w * 0.1), int(h * 0.1), int(w * 0.9), int(h * 0.9)))
-            crop_60 = img_rgb.crop((int(w * 0.2), int(h * 0.2), int(w * 0.8), int(h * 0.8)))
 
-            batch_images = np.array([
-                np.array(img_rgb.resize((224, 224))) / 255.0,
-                np.array(crop_80.resize((224, 224))) / 255.0,
-                np.array(crop_60.resize((224, 224))) / 255.0
-            ])
+            preds, best_crop, scan_mode_label, is_zoomed = smart_predict_emblem(img_rgb, deep_scan=deep_scan_enabled)
 
-            preds_batch = model.predict(batch_images, verbose=0)
-            preds = np.mean(preds_batch, axis=0)
+            if is_zoomed:
+                c_img1, c_img2 = st.columns([1.4, 1])
+                with c_img1:
+                    st.image(image, caption="ภาพต้นฉบับ", use_container_width=True)
+                with c_img2:
+                    st.image(best_crop, caption="จุดที่ AI โฟกัสพบโลโก้", use_container_width=True)
+            else:
+                st.image(image, caption="ภาพต้นฉบับที่นำเข้าสู่ระบบ", use_container_width=True)
 
             top_idx = int(np.argmax(preds))
             top_brand = class_names[top_idx]
             top_conf = float(preds[top_idx]) * 100
 
             st.markdown("---")
-            st.markdown("**ผลการวิเคราะห์ความน่าจะเป็น (Top 3 Predictions)**")
+            st.markdown(f"**ผลการวิเคราะห์ความน่าจะเป็น (Top 3 Predictions)**")
+            st.caption(f"โหมดการประมวลผล: {scan_mode_label}")
 
             top3_idx = np.argsort(preds)[::-1][:3]
             bars_html = ""
@@ -352,14 +398,14 @@ with tab_scan:
             st.markdown(bars_html, unsafe_allow_html=True)
 
             if top_conf < 60.0:
-                st.caption("หมายเหตุ: ค่าความเชื่อมั่นค่อนข้างต่ำ เนื่องจากภาพอาจมีแสงสะท้อนบนพื้นผิวโครเมียมหรือมุมเอียงมากเกินไป")
+                st.caption("หมายเหตุ: ค่าความเชื่อมั่นค่อนข้างต่ำ เนื่องจากตัวโลโก้อาจอยู่นอกกรอบสแกนกลางภาพ หรือมีแสงสะท้อนจัด")
         else:
             st.markdown("""
 <div style="background-color: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; padding: 1.5rem; color: #475569; font-size: 0.92rem; line-height: 1.6;">
-    <strong>คำแนะนำเพื่อให้ระบบวิเคราะห์ได้แม่นยำ:</strong><br>
-    1. ควรเลือกภาพที่เห็นตัวโลโก้บริเวณกระจังหน้าหรือฝาท้ายชัดเจน<br>
-    2. หลีกเลี่ยงภาพที่ย้อนแสงจัดหรือมีเงาสะท้อนบังเส้นสายของสัญลักษณ์<br>
-    3. ระบบรองรับการจำแนกทั้งหมด 8 ยี่ห้อ ได้แก่ Hyundai, Lexus, Mazda, Mercedes-Benz, Opel, Škoda, Toyota และ Volkswagen
+    <strong>ความสามารถของระบบสแกนอัจฉริยะ:</strong><br>
+    1. รองรับทั้งภาพถ่ายโลโก้ระยะใกล้ และภาพถ่ายหน้ารถ/ท้ายรถเต็มคัน<br>
+    2. ระบบจะไล่สแกนหาตำแหน่งโลโก้บริเวณกระจังหน้าและขยายภาพให้อัตโนมัติ<br>
+    3. รองรับทั้งหมด 8 ยี่ห้อ: Hyundai, Lexus, Mazda, Mercedes-Benz, Opel, Škoda, Toyota และ Volkswagen
 </div>
 """, unsafe_allow_html=True)
 
